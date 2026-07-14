@@ -1,0 +1,478 @@
+{
+  "info": {
+    "_postman_id": "aefc77d7-949f-4f20-a6aa-f95ed59e929f",
+    "name": "approval-service MVP",
+    "description": "Ordered smoke and acceptance scenarios for approval-service. Run the collection from top to bottom against the local environment.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "mainCreateKey", "value": "" },
+    { "key": "mainRequestId", "value": "" },
+    { "key": "cancelCreateKey", "value": "" },
+    { "key": "cancelRequestId", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "01 Service status",
+      "item": [
+        {
+          "name": "Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/health"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Health returns 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Process is healthy', () => pm.expect(pm.response.json()).to.eql({ status: 'ok' }));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Ready",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/ready"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Ready returns 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Database is ready', () => pm.expect(pm.response.json()).to.eql({ status: 'ready' }));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "02 Approval lifecycle",
+      "item": [
+        {
+          "name": "Create approval request",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const key = `postman-main-${Date.now()}-${pm.variables.replaceIn('{{$guid}}')}`;",
+                  "pm.collectionVariables.set('mainCreateKey', key);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Created', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.test('Request starts pending', () => pm.expect(body.status).to.eql('pending'));",
+                  "pm.test('Response belongs to workspace', () => pm.expect(body.workspaceId).to.eql(pm.environment.get('workspaceId')));",
+                  "pm.test('Location points to the resource', () => pm.expect(pm.response.headers.get('Location')).to.include(body.id));",
+                  "pm.collectionVariables.set('mainRequestId', body.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Workspace-Id", "value": "{{workspaceId}}" },
+              { "key": "X-User-Id", "value": "{{authorUserId}}" },
+              { "key": "X-Actions", "value": "approval:read,approval:create,approval:cancel" },
+              { "key": "Idempotency-Key", "value": "{{mainCreateKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sourceType\": \"publication\",\n  \"sourceId\": \"pub_postman_main\",\n  \"title\": \"Postman approval request\",\n  \"description\": \"Main collection flow\",\n  \"reviewerUserIds\": [\"{{reviewerUserId}}\", \"{{secondReviewerUserId}}\"]\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/workspaces/{{workspaceId}}/approval-requests"
+          }
+        },
+        {
+          "name": "Replay create with same key",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Workspace-Id", "value": "{{workspaceId}}" },
+              { "key": "X-User-Id", "value": "{{authorUserId}}" },
+              { "key": "X-Actions", "value": "approval:create" },
+              { "key": "Idempotency-Key", "value": "{{mainCreateKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sourceType\": \"publication\",\n  \"sourceId\": \"pub_postman_main\",\n  \"title\": \"Postman approval request\",\n  \"description\": \"Main collection flow\",\n  \"reviewerUserIds\": [\"{{reviewerUserId}}\", \"{{secondReviewerUserId}}\"]\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/workspaces/{{workspaceId}}/approval-requests"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Replay returns original 201', () => pm.response.to.have.status(201));",
+                  "pm.test('Replay header is present', () => pm.expect(pm.response.headers.get('Idempotent-Replayed')).to.eql('true'));",
+                  "pm.test('Replay returns the same ID', () => pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('mainRequestId')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Reject changed payload with reused key",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Workspace-Id", "value": "{{workspaceId}}" },
+              { "key": "X-User-Id", "value": "{{authorUserId}}" },
+              { "key": "X-Actions", "value": "approval:create" },
+              { "key": "Idempotency-Key", "value": "{{mainCreateKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sourceType\": \"publication\",\n  \"sourceId\": \"pub_postman_main\",\n  \"title\": \"Changed title\",\n  \"description\": \"Main collection flow\",\n  \"reviewerUserIds\": [\"{{reviewerUserId}}\", \"{{secondReviewerUserId}}\"]\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/workspaces/{{workspaceId}}/approval-requests"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Changed payload conflicts', () => pm.response.to.have.status(409));",
+                  "pm.test('Conflict has stable code', () => pm.expect(pm.response.json().error.code).to.eql('idempotency_key_reused'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List pending requests",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Workspace-Id", "value": "{{workspaceId}}" },
+              { "key": "X-User-Id", "value": "{{readerUserId}}" },
+              { "key": "X-Actions", "value": "approval:read" }
+            ],
+            "url": "{{baseUrl}}/api/v1/workspaces/{{workspaceId}}/approval-requests?status=pending&sourceType=publication&limit=20"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('List returns 200', () => pm.response.to.have.status(200));",
+                  "const ids = pm.response.json().items.map(item => item.id);",
+                  "pm.test('Created request is listed', () => pm.expect(ids).to.include(pm.collectionVariables.get('mainRequestId')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Get approval request",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Workspace-Id", "value": "{{workspaceId}}" },
+              { "key": "X-User-Id", "value": "{{readerUserId}}" },
+              { "key": "X-Actions", "value": "approval:read" }
+            ],
+            "url": "{{baseUrl}}/api/v1/workspaces/{{workspaceId}}/approval-requests/{{mainRequestId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Get returns 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Correct request returned', () => pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('mainRequestId')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Hide request from another workspace",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Workspace-Id", "value": "{{otherWorkspaceId}}" },
+              { "key": "X-User-Id", "value": "{{readerUserId}}" },
+              { "key": "X-Actions", "value": "approval:read" }
+            ],
+            "url": "{{baseUrl}}/api/v1/workspaces/{{otherWorkspaceId}}/approval-requests/{{mainRequestId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Cross-workspace object is hidden', () => pm.response.to.have.status(404));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Deny read without permission",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "X-Workspace-Id", "value": "{{workspaceId}}" },
+              { "key": "X-User-Id", "value": "{{authorUserId}}" },
+              { "key": "X-Actions", "value": "approval:create" }
+            ],
+            "url": "{{baseUrl}}/api/v1/workspaces/{{workspaceId}}/approval-requests/{{mainRequestId}}"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Missing read permission is forbidden', () => pm.response.to.have.status(403));",
+                  "pm.test('Error has stable code', () => pm.expect(pm.response.json().error.code).to.eql('forbidden'));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Approve as assigned reviewer",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('decisionKey', `postman-approve-${Date.now()}-${pm.variables.replaceIn('{{$guid}}')}`);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Approve returns 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Request is approved', () => pm.expect(body.status).to.eql('approved'));",
+                  "pm.test('Reviewer is recorded', () => pm.expect(body.decidedByUserId).to.eql(pm.environment.get('reviewerUserId')));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Workspace-Id", "value": "{{workspaceId}}" },
+              { "key": "X-User-Id", "value": "{{reviewerUserId}}" },
+              { "key": "X-Actions", "value": "approval:read,approval:decide,approval:cancel" },
+              { "key": "Idempotency-Key", "value": "{{decisionKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"comment\": \"Approved from Postman\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/workspaces/{{workspaceId}}/approval-requests/{{mainRequestId}}/approve"
+          }
+        },
+        {
+          "name": "Reject transition after final decision",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('lateRejectKey', `postman-reject-${Date.now()}-${pm.variables.replaceIn('{{$guid}}')}`);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Final transition conflicts', () => pm.response.to.have.status(409));",
+                  "pm.test('Final-state error is stable', () => pm.expect(pm.response.json().error.code).to.eql('request_already_final'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Workspace-Id", "value": "{{workspaceId}}" },
+              { "key": "X-User-Id", "value": "{{secondReviewerUserId}}" },
+              { "key": "X-Actions", "value": "approval:decide" },
+              { "key": "Idempotency-Key", "value": "{{lateRejectKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"This decision is too late\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/workspaces/{{workspaceId}}/approval-requests/{{mainRequestId}}/reject"
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 Cancellation",
+      "item": [
+        {
+          "name": "Create request for cancellation",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const key = `postman-cancel-create-${Date.now()}-${pm.variables.replaceIn('{{$guid}}')}`;",
+                  "pm.collectionVariables.set('cancelCreateKey', key);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Created for cancellation', () => pm.response.to.have.status(201));",
+                  "pm.collectionVariables.set('cancelRequestId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Workspace-Id", "value": "{{workspaceId}}" },
+              { "key": "X-User-Id", "value": "{{authorUserId}}" },
+              { "key": "X-Actions", "value": "approval:create,approval:cancel" },
+              { "key": "Idempotency-Key", "value": "{{cancelCreateKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sourceType\": \"scenario\",\n  \"sourceId\": \"scenario_postman_cancel\",\n  \"title\": \"Request to cancel\",\n  \"description\": \"Cancellation collection flow\",\n  \"reviewerUserIds\": [\"{{reviewerUserId}}\"]\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/workspaces/{{workspaceId}}/approval-requests"
+          }
+        },
+        {
+          "name": "Cancel as author",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('cancelKey', `postman-cancel-${Date.now()}-${pm.variables.replaceIn('{{$guid}}')}`);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Cancel returns 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('Request is cancelled', () => pm.expect(body.status).to.eql('cancelled'));",
+                  "pm.test('Author is recorded', () => pm.expect(body.decidedByUserId).to.eql(pm.environment.get('authorUserId')));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Workspace-Id", "value": "{{workspaceId}}" },
+              { "key": "X-User-Id", "value": "{{authorUserId}}" },
+              { "key": "X-Actions", "value": "approval:cancel" },
+              { "key": "Idempotency-Key", "value": "{{cancelKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Draft was removed\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/workspaces/{{workspaceId}}/approval-requests/{{cancelRequestId}}/cancel"
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 Validation",
+      "item": [
+        {
+          "name": "Reject duplicate reviewers without echoing input",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.variables.set('validationKey', `postman-validation-${Date.now()}-${pm.variables.replaceIn('{{$guid}}')}`);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Invalid request returns 422', () => pm.response.to.have.status(422));",
+                  "pm.test('Validation error has stable code', () => pm.expect(pm.response.json().error.code).to.eql('validation_error'));",
+                  "pm.test('Response does not echo the submitted title', () => pm.expect(pm.response.text()).not.to.include('Do not echo this title'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Workspace-Id", "value": "{{workspaceId}}" },
+              { "key": "X-User-Id", "value": "{{authorUserId}}" },
+              { "key": "X-Actions", "value": "approval:create" },
+              { "key": "Idempotency-Key", "value": "{{validationKey}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sourceType\": \"publication\",\n  \"sourceId\": \"pub_invalid\",\n  \"title\": \"Do not echo this title\",\n  \"reviewerUserIds\": [\"{{reviewerUserId}}\", \"{{reviewerUserId}}\"]\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/workspaces/{{workspaceId}}/approval-requests"
+          }
+        }
+      ]
+    }
+  ]
+}
